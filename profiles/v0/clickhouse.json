@@ -1,0 +1,32 @@
+{
+  "profile_version": "querybound-backend-profile/v0",
+  "id": "clickhouse-clickstack-otel-v2/v0",
+  "backend": {
+    "kind": "clickhouse",
+    "version": "26.7",
+    "storage_schema": "clickstack-otel-v2/frozen"
+  },
+  "catalog_id": "otel-http-server-spans/v0",
+  "source": "otel.otel_traces",
+  "mappings": [
+    {"semantic_field": "span.timestamp", "physical_expression": "Timestamp", "classification": "exact", "null_behavior": "non_null"},
+    {"semantic_field": "span.kind", "physical_expression": "multiIf(SpanKind IN ('Server', 'SERVER', 'SPAN_KIND_SERVER'), 'server', lowerUTF8(SpanKind))", "classification": "exact", "null_behavior": "empty_is_missing"},
+    {"semantic_field": "service.name", "physical_expression": "ServiceName", "classification": "exact", "null_behavior": "empty_is_missing"},
+    {"semantic_field": "deployment.environment.name", "physical_expression": "ResourceAttributes['deployment.environment.name']", "classification": "exact", "null_behavior": "missing_map_key_is_missing"},
+    {"semantic_field": "tenant.id", "physical_expression": "ResourceAttributes['tenant.id']", "classification": "exact", "null_behavior": "missing_map_key_is_missing"},
+    {"semantic_field": "http.route", "physical_expression": "if(mapContains(SpanAttributes, 'http.route'), SpanAttributes['http.route'], NULL)", "classification": "exact", "null_behavior": "missing_map_key_is_null"},
+    {"semantic_field": "span.status", "physical_expression": "if(empty(StatusCode), 'unset', lowerUTF8(StatusCode))", "classification": "exact", "null_behavior": "empty_is_unset"},
+    {"semantic_field": "span.duration", "physical_expression": "Duration", "classification": "exact", "null_behavior": "non_null"},
+    {"semantic_field": "trace.id", "physical_expression": "TraceId", "classification": "exact", "null_behavior": "empty_is_missing"}
+  ],
+  "capabilities": [
+    {"id": "aggregate_by_window", "status": "exact"},
+    {"id": "group_by_string", "status": "exact"},
+    {"id": "missing_group_as_null", "status": "exact"},
+    {"id": "conditional_count", "status": "exact"},
+    {"id": "exact_duration_quantile", "status": "exact"},
+    {"id": "deterministic_trace_examples", "status": "exact"},
+    {"id": "half_open_time_window", "status": "exact"},
+    {"id": "policy_predicate_pushdown", "status": "exact"}
+  ]
+}

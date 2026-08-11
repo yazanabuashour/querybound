@@ -1,0 +1,39 @@
+{
+  "profile_version": "querybound-backend-profile/v0",
+  "id": "axiom-otel-generic/v1",
+  "backend": {
+    "kind": "axiom",
+    "version": "cloud",
+    "storage_schema": "axiom-otel-event"
+  },
+  "catalog_id": "otel-http-server-spans/v1",
+  "source": "['otel-traces']",
+  "mappings": [
+    {"semantic_field": "span.timestamp", "physical_expression": "_time", "classification": "exact", "null_behavior": "non_null"},
+    {"semantic_field": "span.kind", "physical_expression": "tolower(kind)", "classification": "exact", "null_behavior": "missing_is_not_eligible"},
+    {"semantic_field": "service.name", "physical_expression": "['service.name']", "classification": "exact", "null_behavior": "missing_is_not_eligible"},
+    {"semantic_field": "deployment.environment.name", "physical_expression": "['resource.deployment.environment.name']", "classification": "exact", "null_behavior": "missing_is_not_eligible"},
+    {"semantic_field": "tenant.id", "physical_expression": "['resource.custom']['tenant.id']", "classification": "exact", "null_behavior": "missing_is_not_authorized"},
+    {"semantic_field": "http.request.method", "physical_expression": "['attributes.http.request.method']", "classification": "exact", "null_behavior": "missing_is_not_eligible"},
+    {"semantic_field": "http.route", "physical_expression": "['attributes.http.route']", "classification": "exact", "null_behavior": "missing_is_null"},
+    {"semantic_field": "span.status", "physical_expression": "iff(isempty(['status.code']), 'unset', tolower(['status.code']))", "classification": "exact", "null_behavior": "missing_is_unset"},
+    {"semantic_field": "span.duration", "physical_expression": "duration", "classification": "exact", "null_behavior": "non_null"},
+    {"semantic_field": "trace.id", "physical_expression": "trace_id", "classification": "exact", "null_behavior": "missing_is_not_eligible"}
+  ],
+  "capabilities": [
+    {"id": "aggregate_by_window", "status": "exact"},
+    {"id": "group_by_string", "status": "exact"},
+    {"id": "missing_group_as_null", "status": "exact"},
+    {"id": "conditional_count", "status": "exact"},
+    {
+      "id": "exact_duration_quantile",
+      "status": "degraded",
+      "requested": "an exact_high p95 over all matched raw spans",
+      "available": "Axiom percentileif returns an estimated percentile, which is rounded to the nearest integer nanosecond",
+      "effect": "duration p95 may differ from exact_high and includes an explicitly disclosed sub-nanosecond rounding step"
+    },
+    {"id": "deterministic_trace_examples", "status": "exact"},
+    {"id": "half_open_time_window", "status": "exact"},
+    {"id": "policy_predicate_pushdown", "status": "exact"}
+  ]
+}

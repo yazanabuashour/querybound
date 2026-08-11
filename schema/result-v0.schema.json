@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://querybound.invalid/schema/result-v0.schema.json",
+  "title": "Semantic Telemetry Result v0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request", "semantics", "policy", "schema", "rows", "execution"],
+  "properties": {
+    "schema_version": {"const": "querybound-result/v0"},
+    "request": {"$ref": "#/$defs/digest"},
+    "semantics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "catalog", "backend_profile", "backend", "mappings", "differences"],
+      "properties": {
+        "status": {"enum": ["exact", "degraded", "unsupported"]},
+        "catalog": {"$ref": "#/$defs/named_digest"},
+        "backend_profile": {"$ref": "#/$defs/named_digest"},
+        "backend": {"$ref": "#/$defs/backend"},
+        "mappings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["semantic_field", "physical_expression", "classification", "null_behavior"],
+            "properties": {
+              "semantic_field": {"type": "string"},
+              "physical_expression": {"type": "string"},
+              "classification": {"enum": ["exact", "degraded", "unsupported"]},
+              "null_behavior": {"type": "string"}
+            }
+          }
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "status"],
+            "properties": {
+              "id": {"type": "string"},
+              "status": {"enum": ["degraded", "unsupported"]},
+              "requested": {"type": "string"},
+              "available": {"type": "string"},
+              "effect": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "tenant_scope", "digest", "read_only", "compiled_query_disclosure"],
+      "properties": {
+        "identity": {"type": "string"},
+        "tenant_scope": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "read_only": {"const": true},
+        "compiled_query_disclosure": {"type": "boolean"}
+      }
+    },
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields", "notes"],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type", "nullable"],
+            "properties": {
+              "name": {"type": "string"},
+              "type": {"type": "string"},
+              "nullable": {"type": "boolean"},
+              "unit": {"type": "string"}
+            }
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "rows": {"type": "array", "items": {"$ref": "#/$defs/result_row"}},
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "compiled_plan_digest",
+        "queries",
+        "partial",
+        "truncated",
+        "sampling",
+        "approximation",
+        "warnings",
+        "limits",
+        "elapsed_ns",
+        "scanned"
+      ],
+      "properties": {
+        "backend": {"$ref": "#/$defs/backend"},
+        "compiled_plan_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "queries": {"type": "array", "items": {"$ref": "#/$defs/executed_query"}},
+        "partial": {"enum": ["true", "false", "unknown"]},
+        "truncated": {
+          "type": "boolean",
+          "description": "True when at least one requested group or per-group example limit omitted a matching result."
+        },
+        "sampling": {"type": "string"},
+        "approximation": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["resource", "requested"],
+            "properties": {
+              "resource": {"type": "string"},
+              "requested": {"$ref": "#/$defs/u64_positive"}
+            }
+          }
+        },
+        "elapsed_ns": {
+          "type": "integer",
+          "format": "uint128",
+          "minimum": 0,
+          "description": "Arbitrary-precision non-negative integer; do not coerce through IEEE-754."
+        },
+        "scanned": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows", "bytes"],
+          "properties": {
+            "rows": {
+              "type": ["integer", "null"],
+              "format": "uint128",
+              "minimum": 0,
+              "description": "Arbitrary-precision non-negative integer when reported."
+            },
+            "bytes": {
+              "type": ["integer", "null"],
+              "format": "uint128",
+              "minimum": 0,
+              "description": "Arbitrary-precision non-negative integer when reported."
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "u64_positive": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 18446744073709551615,
+      "description": "Unsigned 64-bit JSON integer; do not coerce through IEEE-754."
+    },
+    "digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest"],
+      "properties": {
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "named_digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "digest"],
+      "properties": {
+        "id": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "version", "storage_schema"],
+      "properties": {
+        "kind": {"type": "string"},
+        "version": {"type": "string"},
+        "storage_schema": {"type": "string"}
+      }
+    },
+    "window_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_count", "error_count", "error_rate", "duration_p95_ns"],
+      "properties": {
+        "request_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Unsigned 64-bit JSON integer; do not coerce through IEEE-754."
+        },
+        "error_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Unsigned 64-bit JSON integer; do not coerce through IEEE-754."
+        },
+        "error_rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "duration_p95_ns": {
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Unsigned 64-bit JSON integer when present; do not coerce through IEEE-754."
+        }
+      }
+    },
+    "result_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["http.route", "baseline", "candidate", "failed_trace_examples"],
+      "properties": {
+        "http.route": {"type": ["string", "null"]},
+        "baseline": {"$ref": "#/$defs/window_result"},
+        "candidate": {"$ref": "#/$defs/window_result"},
+        "failed_trace_examples": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["baseline", "candidate"],
+          "properties": {
+            "baseline": {"type": "array", "items": {"type": "string"}},
+            "candidate": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "executed_query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "digest", "query", "elapsed_ns", "read_rows", "read_bytes"],
+      "properties": {
+        "id": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "query": {"type": "string"},
+        "backend_query_id": {"type": "string"},
+        "elapsed_ns": {
+          "type": "integer",
+          "format": "uint128",
+          "minimum": 0,
+          "description": "Arbitrary-precision non-negative integer; do not coerce through IEEE-754."
+        },
+        "read_rows": {
+          "type": ["integer", "null"],
+          "format": "uint128",
+          "minimum": 0,
+          "description": "Arbitrary-precision non-negative integer when reported."
+        },
+        "read_bytes": {
+          "type": ["integer", "null"],
+          "format": "uint128",
+          "minimum": 0,
+          "description": "Arbitrary-precision non-negative integer when reported."
+        }
+      }
+    }
+  }
+}

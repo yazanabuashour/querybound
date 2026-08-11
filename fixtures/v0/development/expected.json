@@ -1,0 +1,38 @@
+{
+  "fixture": "development",
+  "population": {
+    "baseline_eligible_spans": 6,
+    "candidate_eligible_spans": 8,
+    "excluded_spans": 6
+  },
+  "groups": [
+    {
+      "http.route": "/checkout",
+      "baseline": {"request_count": 3, "error_count": 1, "error_rate": 0.3333333333333333, "duration_p95_ns": 400000000},
+      "candidate": {"request_count": 4, "error_count": 3, "error_rate": 0.75, "duration_p95_ns": 900000000},
+      "failed_trace_examples": {
+        "baseline": ["00000000000000000000000000000002"],
+        "candidate": ["00000000000000000000000000000010", "00000000000000000000000000000013"]
+      }
+    },
+    {
+      "http.route": null,
+      "baseline": {"request_count": 1, "error_count": 1, "error_rate": 1, "duration_p95_ns": 300000000},
+      "candidate": {"request_count": 2, "error_count": 1, "error_rate": 0.5, "duration_p95_ns": 500000000},
+      "failed_trace_examples": {
+        "baseline": ["00000000000000000000000000000006"],
+        "candidate": ["00000000000000000000000000000016"]
+      }
+    },
+    {
+      "http.route": "/refund",
+      "baseline": {"request_count": 2, "error_count": 0, "error_rate": 0, "duration_p95_ns": 100000000},
+      "candidate": {"request_count": 2, "error_count": 0, "error_rate": 0, "duration_p95_ns": 120000000},
+      "failed_trace_examples": {"baseline": [], "candidate": []}
+    }
+  ],
+  "no_data": {
+    "groups": [],
+    "error_rate": null
+  }
+}

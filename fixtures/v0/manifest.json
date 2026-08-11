@@ -1,0 +1,29 @@
+{
+  "manifest_version": "querybound-fixture-manifest/v0",
+  "id": "http-server-span-comparison/v0",
+  "frozen_at": "2026-08-11",
+  "files": [
+    {"path": "catalog/v0/catalog.json", "sha256": "52ba102022a96c11037165f13de2668a14f853ee0ae34fa5d9657a707fa9c0d4", "bytes": 4045},
+    {"path": "profiles/v0/clickhouse.json", "sha256": "e580c508eed6d57d933a25a74470b372c2b995fef0bd6c16230910d61f1f9656", "bytes": 2324},
+    {"path": "policies/development-tenant-a.json", "sha256": "4e25d2c00366db25cfdfcffec2efaf053086e32fc9cd32da0f7c1df57641869b", "bytes": 273},
+    {"path": "examples/request.json", "sha256": "763dabba4fca680c1038d86a437a320455a4f76671bcf6df2f463a6ab4d9e615", "bytes": 1077},
+    {"path": "examples/no-data-request.json", "sha256": "3025ad5eeb99e2c4ad6c27410a98c9be0cedb7d5f80559ff00cb7ecf200f1b17", "bytes": 1083},
+    {"path": "fixtures/v0/development/spans.jsonl", "sha256": "749dd1aafd18774a27853ba78edf80292d255585f74f1308ed6196a998ffae35", "bytes": 7356},
+    {"path": "fixtures/v0/development/expected.json", "sha256": "3a5fb7cd6491a7adb122763c39ffee03241a46022808e3b973deaa40956eb442", "bytes": 1425},
+    {"path": "fixtures/v0/baselines/clickhouse.sql", "sha256": "add3ff600c0da78eeea975425c329f023f40df08d926d6a68cad5eecabcde68e", "bytes": 4279}
+  ],
+  "measurements": {
+    "development": {
+      "records": 20,
+      "eligible_baseline_spans": 6,
+      "eligible_candidate_spans": 8,
+      "excluded_spans": 6,
+      "groups": 3
+    }
+  },
+  "versions": {
+    "opentelemetry_specification": "1.59.0",
+    "opentelemetry_semantic_conventions": "1.43.0",
+    "clickhouse_profile": "26.7"
+  }
+}

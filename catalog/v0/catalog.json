@@ -1,0 +1,162 @@
+{
+  "catalog_version": "querybound-catalog/v0",
+  "id": "otel-http-server-spans/v0",
+  "source": {
+    "registry": "opentelemetry-semantic-conventions",
+    "specification_version": "1.43.0",
+    "http_span_status": "stable"
+  },
+  "source_type": {
+    "id": "otel.http.server.request_span",
+    "signal": "spans",
+    "semantic_type": "http.server.request",
+    "classification": {
+      "field": "span.kind",
+      "operation": "eq",
+      "value": "server"
+    }
+  },
+  "fields": [
+    {
+      "id": "span.timestamp",
+      "type": "timestamp",
+      "unit": null,
+      "missing": "reject_record",
+      "cardinality": "not_applicable",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["gte", "lt"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": false
+    },
+    {
+      "id": "span.kind",
+      "type": "string",
+      "unit": null,
+      "missing": "not_eligible",
+      "cardinality": "bounded",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["eq"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": false
+    },
+    {
+      "id": "service.name",
+      "type": "string",
+      "unit": null,
+      "missing": "not_eligible",
+      "cardinality": "deployment_defined",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["eq"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": true
+    },
+    {
+      "id": "deployment.environment.name",
+      "type": "string",
+      "unit": null,
+      "missing": "not_eligible",
+      "cardinality": "deployment_defined",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["eq"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": true
+    },
+    {
+      "id": "tenant.id",
+      "type": "string",
+      "unit": null,
+      "missing": "not_authorized",
+      "cardinality": "deployment_defined",
+      "sensitivity": "confidential",
+      "allowed_filters": ["eq"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": false
+    },
+    {
+      "id": "http.route",
+      "type": "string",
+      "unit": null,
+      "missing": "null",
+      "cardinality": "bounded_by_application_routes",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["eq", "neq", "in"],
+      "groupable": true,
+      "selectable": true,
+      "agent_scope": false
+    },
+    {
+      "id": "span.status",
+      "type": "enum",
+      "unit": null,
+      "missing": "unset",
+      "cardinality": "bounded",
+      "sensitivity": "ordinary",
+      "allowed_filters": ["eq"],
+      "groupable": false,
+      "selectable": false,
+      "agent_scope": false
+    },
+    {
+      "id": "span.duration",
+      "type": "duration",
+      "unit": "ns",
+      "missing": "reject_record",
+      "cardinality": "unbounded",
+      "sensitivity": "ordinary",
+      "allowed_filters": [],
+      "groupable": false,
+      "selectable": true,
+      "agent_scope": false
+    },
+    {
+      "id": "trace.id",
+      "type": "identifier",
+      "identity_domain": "opentelemetry.trace",
+      "unit": null,
+      "missing": "reject_record",
+      "cardinality": "unbounded",
+      "sensitivity": "ordinary",
+      "allowed_filters": [],
+      "groupable": false,
+      "selectable": true,
+      "agent_scope": false
+    }
+  ],
+  "measures": [
+    {
+      "id": "request.count",
+      "operation": "count",
+      "result_type": "count"
+    },
+    {
+      "id": "request.error.count",
+      "operation": "count_where",
+      "predicate": {
+        "field": "span.status",
+        "operation": "eq",
+        "value": "error"
+      },
+      "result_type": "count"
+    },
+    {
+      "id": "request.error.rate",
+      "operation": "divide",
+      "numerator": "request.error.count",
+      "denominator": "request.count",
+      "zero_denominator": "null",
+      "result_type": "ratio"
+    }
+  ],
+  "quantile_methods": [
+    {
+      "id": "exact_high",
+      "definition": "Sort values ascending; for n > 0 select zero-based index min(floor(quantile * n), n - 1).",
+      "empty": "null"
+    }
+  ]
+}
