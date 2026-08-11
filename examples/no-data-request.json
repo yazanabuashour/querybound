@@ -1,0 +1,49 @@
+{
+  "schema_version": "querybound-query/v0",
+  "from": {
+    "signal": "spans",
+    "semantic_type": "http.server.request"
+  },
+  "scope": {
+    "service.name": "no-such-service",
+    "deployment.environment.name": "production"
+  },
+  "compare": {
+    "baseline": {
+      "start": "2026-07-01T00:00:00Z",
+      "end": "2026-07-01T01:00:00Z"
+    },
+    "candidate": {
+      "start": "2026-07-01T02:00:00Z",
+      "end": "2026-07-01T03:00:00Z"
+    }
+  },
+  "group_by": ["http.route"],
+  "measures": [
+    "request.count",
+    "request.error.count",
+    "request.error.rate",
+    {
+      "operation": "quantile",
+      "field": "span.duration",
+      "quantile": 0.95,
+      "as": "duration_p95"
+    }
+  ],
+  "examples": {
+    "relation": "trace",
+    "where": {
+      "request.outcome": "error"
+    },
+    "selection": [
+      {"field": "span.duration", "direction": "desc"},
+      {"field": "trace.id", "direction": "asc"}
+    ],
+    "per_group": 1
+  },
+  "order_by": [
+    {"field": "candidate.request.error.rate", "direction": "desc"}
+  ],
+  "limit": 1,
+  "allow_degraded": false
+}

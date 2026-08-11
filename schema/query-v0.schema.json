@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://querybound.invalid/schema/query-v0.schema.json",
+  "title": "Semantic Telemetry Query v0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "from",
+    "scope",
+    "compare",
+    "group_by",
+    "measures",
+    "examples",
+    "order_by",
+    "limit",
+    "allow_degraded"
+  ],
+  "properties": {
+    "schema_version": {"const": "querybound-query/v0"},
+    "from": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signal", "semantic_type"],
+      "properties": {
+        "signal": {"const": "spans"},
+        "semantic_type": {"const": "http.server.request"}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service.name", "deployment.environment.name"],
+      "properties": {
+        "service.name": {"type": "string", "pattern": "\\S"},
+        "deployment.environment.name": {"type": "string", "pattern": "\\S"}
+      }
+    },
+    "compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "candidate"],
+      "properties": {
+        "baseline": {"$ref": "#/$defs/window"},
+        "candidate": {"$ref": "#/$defs/window"}
+      }
+    },
+    "group_by": {
+      "type": "array",
+      "prefixItems": [{"const": "http.route"}],
+      "items": false,
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "measures": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "allOf": [
+        {"contains": {"const": "request.count"}, "minContains": 1, "maxContains": 1},
+        {"contains": {"const": "request.error.count"}, "minContains": 1, "maxContains": 1},
+        {"contains": {"const": "request.error.rate"}, "minContains": 1, "maxContains": 1},
+        {"contains": {"$ref": "#/$defs/duration_p95"}, "minContains": 1, "maxContains": 1}
+      ],
+      "items": {
+        "oneOf": [
+          {
+            "enum": [
+              "request.count",
+              "request.error.count",
+              "request.error.rate"
+            ]
+          },
+          {"$ref": "#/$defs/duration_p95"}
+        ]
+      }
+    },
+    "examples": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relation", "where", "selection", "per_group"],
+      "properties": {
+        "relation": {"const": "trace"},
+        "where": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["request.outcome"],
+          "properties": {
+            "request.outcome": {"const": "error"}
+          }
+        },
+        "selection": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "direction"],
+              "properties": {
+                "field": {"const": "span.duration"},
+                "direction": {"const": "desc"}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "direction"],
+              "properties": {
+                "field": {"const": "trace.id"},
+                "direction": {"const": "asc"}
+              }
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "per_group": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        }
+      }
+    },
+    "order_by": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["field", "direction"],
+          "properties": {
+            "field": {"const": "candidate.request.error.rate"},
+            "direction": {"const": "desc"}
+          }
+        }
+      ],
+      "items": false,
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "allow_degraded": {"type": "boolean"}
+  },
+  "$defs": {
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": {"type": "string", "format": "date-time"},
+        "end": {"type": "string", "format": "date-time"}
+      }
+    },
+    "duration_p95": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "field", "quantile", "as"],
+      "properties": {
+        "operation": {"const": "quantile"},
+        "field": {"const": "span.duration"},
+        "quantile": {"const": 0.95},
+        "as": {"const": "duration_p95"}
+      }
+    }
+  }
+}

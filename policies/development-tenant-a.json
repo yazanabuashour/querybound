@@ -1,0 +1,12 @@
+{
+  "policy_version": "querybound-policy/v0",
+  "id": "development/tenant-a/read-only",
+  "tenant_scope": {
+    "identity": "tenant-a",
+    "field": "tenant.id",
+    "operation": "eq",
+    "value": "tenant-a"
+  },
+  "read_only": true,
+  "disclose_compiled_queries": true
+}
