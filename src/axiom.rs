@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -11,9 +10,9 @@ use serde_json::{Number, Value};
 use crate::error::{AppError, ContractError};
 use crate::load::sha256;
 use crate::model::{
-    AXIOM_RESULT_VERSION, AppliedLimit, AxiomCompilation, AxiomCompiledQuery, AxiomCompletion,
-    AxiomParameter, BackendProfile, ExecutedQuery, Explain, FailedTraceExamples, Plan, QueryResult,
-    RequestedLimit, ResultExecution, ResultRow, Scanned, WindowResult,
+    AXIOM_RESULT_VERSION, AppliedLimit, AxiomCompiledQuery, BackendProfile, ExecutedQuery, Explain,
+    FailedTraceExamples, Plan, QueryResult, RequestedLimit, ResultExecution, ResultRow, Scanned,
+    WindowResult,
 };
 
 const REDACTED: &str = "<redacted by policy>";
@@ -21,183 +20,15 @@ const REDACTED: &str = "<redacted by policy>";
 const AXIOM_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const AXIOM_RESPONSE_BODY_LIMIT_BYTES: u64 = 1_048_576;
 
+mod compiler;
+
+pub use self::compiler::compile;
+use self::compiler::{RouteBinding, compile_example_query};
+
 pub struct AxiomConfig<'a> {
     pub endpoint: &'a str,
     pub org_id: &'a str,
     pub token: &'a str,
-}
-
-#[derive(Clone, Copy)]
-enum RouteBinding<'a> {
-    Operator,
-    Returned(Option<&'a str>),
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the direct compiler keeps the fixed APL query templates and bindings visible together"
-)]
-pub fn compile(
-    plan: &Plan,
-    profile: &BackendProfile,
-    disclose: bool,
-) -> Result<AxiomCompilation, ContractError> {
-    if profile.backend.kind != "axiom" {
-        return Err(ContractError::new(
-            "unsupported_backend",
-            "$.backend_profile.backend.kind",
-            format!("implemented=\"axiom\" requested={:?}", profile.backend.kind),
-        ));
-    }
-
-    let baseline = window(plan, "baseline")?;
-    let candidate = window(plan, "candidate")?;
-    let timestamp = mapping(profile, "span.timestamp")?;
-    let span_kind = mapping(profile, "span.kind")?;
-    let service_name = mapping(profile, "service.name")?;
-    let environment = mapping(profile, "deployment.environment.name")?;
-    let tenant = mapping(profile, "tenant.id")?;
-    let route = mapping(profile, "http.route")?;
-    let status = mapping(profile, "span.status")?;
-    let duration = mapping(profile, "span.duration")?;
-    let kind_value = predicate(plan, "span.kind")?;
-    let service_value = predicate(plan, "service.name")?;
-    let environment_value = predicate(plan, "deployment.environment.name")?;
-    let method_value = optional_predicate(plan, "http.request.method");
-    let method_mapping = method_value
-        .map(|_| mapping(profile, "http.request.method"))
-        .transpose()?;
-    let tenant_value = predicate(plan, "tenant.id")?;
-    let error_value = plan.examples.predicate.value.as_str();
-    let kind_literal = apl_string(kind_value)?;
-    let service_literal = apl_string(service_value)?;
-    let environment_literal = apl_string(environment_value)?;
-    let method_declaration = match method_value {
-        Some(value) => format!("  http_method:string = {},\n", apl_string(value)?),
-        None => String::new(),
-    };
-    let method_filter = method_mapping.map_or_else(String::new, |mapping| {
-        format!("\n  and ({mapping}) == http_method")
-    });
-    let tenant_literal = apl_string(tenant_value)?;
-    let error_literal = apl_string(error_value)?;
-    let group_probe = probe_limit(plan.limit, "groups")?;
-    let baseline_start_value = parse_datetime(&baseline.start)?;
-    let baseline_end_value = parse_datetime(&baseline.end)?;
-    let candidate_start_value = parse_datetime(&candidate.start)?;
-    let candidate_end_value = parse_datetime(&candidate.end)?;
-    let outer_start_value = baseline_start_value.min(candidate_start_value);
-    let outer_end_value = baseline_end_value.max(candidate_end_value);
-    let baseline_start = axiom_datetime(&baseline_start_value);
-    let baseline_end = axiom_datetime(&baseline_end_value);
-    let candidate_start = axiom_datetime(&candidate_start_value);
-    let candidate_end = axiom_datetime(&candidate_end_value);
-    let outer_start = axiom_datetime(&outer_start_value);
-    let outer_end = axiom_datetime(&outer_end_value);
-
-    let aggregate_apl = format!(
-        r"declare query_parameters (
-  span_kind:string = {kind_literal},
-  service_name:string = {service_literal},
-  environment_name:string = {environment_literal},
-{method_declaration}  tenant_id:string = {tenant_literal},
-  error_status:string = {error_literal}
-);
-{source}
-| where ({timestamp}) >= {outer_start} and ({timestamp}) < {outer_end}
-  and ({span_kind}) == span_kind
-  and ({service_name}) == service_name
-  and ({environment}) == environment_name{method_filter}
-  and ({tenant}) == tenant_id
-| summarize
-    baseline_request_count=countif(({timestamp}) >= {baseline_start} and ({timestamp}) < {baseline_end}),
-    baseline_error_count=countif(({timestamp}) >= {baseline_start} and ({timestamp}) < {baseline_end} and ({status}) == error_status),
-    baseline_duration_p95_ns=tolong(round(percentileif(({duration}) / 1ns, 95, ({timestamp}) >= {baseline_start} and ({timestamp}) < {baseline_end}), 0)),
-    candidate_request_count=countif(({timestamp}) >= {candidate_start} and ({timestamp}) < {candidate_end}),
-    candidate_error_count=countif(({timestamp}) >= {candidate_start} and ({timestamp}) < {candidate_end} and ({status}) == error_status),
-    candidate_duration_p95_ns=tolong(round(percentileif(({duration}) / 1ns, 95, ({timestamp}) >= {candidate_start} and ({timestamp}) < {candidate_end}), 0))
-  by http_route=({route})
-| extend
-    baseline_error_rate=iff(baseline_request_count == 0, real(null), todouble(baseline_error_count) / todouble(baseline_request_count)),
-    candidate_error_rate=iff(candidate_request_count == 0, real(null), todouble(candidate_error_count) / todouble(candidate_request_count))
-| where baseline_request_count > 0 or candidate_request_count > 0
-| project
-    http_route,
-    baseline_request_count,
-    baseline_error_count,
-    baseline_error_rate,
-    baseline_duration_p95_ns,
-    candidate_request_count,
-    candidate_error_count,
-    candidate_error_rate,
-    candidate_duration_p95_ns
-| sort by candidate_error_rate desc nulls last, http_route asc nulls first
-| limit {group_probe}",
-        source = profile.source,
-    );
-
-    let mut common = vec![
-        string_parameter("span_kind", kind_value, "semantic_catalog"),
-        string_parameter("service_name", service_value, "request"),
-        string_parameter("environment_name", environment_value, "request"),
-    ];
-    if let Some(value) = method_value {
-        common.push(string_parameter("http_method", value, "request"));
-    }
-    common.extend([
-        string_parameter("tenant_id", tenant_value, "policy"),
-        string_parameter("error_status", error_value, "semantic_catalog"),
-    ]);
-    let mut queries = vec![
-        AxiomCompiledQuery {
-            id: "aggregate",
-            apl: aggregate_apl,
-            start_time: outer_start_value.to_rfc3339_opts(SecondsFormat::AutoSi, true),
-            end_time: outer_end_value.to_rfc3339_opts(SecondsFormat::AutoSi, true),
-            parameters: common,
-            run: "once; retain the requested group limit and use the extra row only to report truncation",
-        },
-        compile_example_query(plan, profile, "baseline", RouteBinding::Operator)?,
-        compile_example_query(plan, profile, "candidate", RouteBinding::Operator)?,
-    ];
-
-    if !disclose {
-        for query in &mut queries {
-            REDACTED.clone_into(&mut query.apl);
-            REDACTED.clone_into(&mut query.start_time);
-            REDACTED.clone_into(&mut query.end_time);
-            for parameter in &mut query.parameters {
-                if parameter.value.is_some() {
-                    parameter.value = Some(Value::String(REDACTED.to_owned()));
-                }
-            }
-        }
-    }
-
-    Ok(AxiomCompilation {
-        mode: "direct",
-        queries,
-        completion: AxiomCompletion {
-            partial: "unknown_until_backend_response",
-            sampling: "backend_not_reported",
-            required_receipts: vec![
-                "status.isPartial",
-                "every status.messages entry",
-                "status.rowsExamined and status.rowsMatched",
-                "status.elapsedTime with unit unavailable",
-            ],
-        },
-        notes: vec![
-            "Axiom percentileif is estimated and rounded to the nearest integer nanosecond; duration p95 is degraded from exact_high",
-            "validated RFC3339 windows are rendered as datetime literals because Axiom query variables do not preserve datetime comparison types",
-            "bound string values are rendered as escaped query-parameter defaults because Axiom REST variables did not bind declared parameters in the live probe",
-            "the aggregate scans the smallest enclosing interval because Axiom rejects an OR of timestamp ranges; gap rows cannot contribute to either window",
-            "run a failed-trace template only when its returned group and window has a nonzero aggregate error count; bind route_value or route_missing",
-            "failed-trace duration is projected as numeric nanoseconds so response normalization does not depend on formatted timespan strings",
-            "retain the requested example limit and use the extra row only to report truncation",
-            "do not claim completion when isPartial is true or a response message names a limiting condition",
-        ],
-    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,41 +93,25 @@ struct AxiomOutcome<T> {
     warnings: Vec<String>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the direct executor keeps policy checks, fan-out, normalization, and provenance visible together"
-)]
+struct BackendOutput {
+    rows: Vec<ResultRow>,
+    receipts: Vec<ExecutedQuery>,
+    warnings: Vec<String>,
+    truncated: bool,
+    scanned: Scanned,
+}
+
 pub fn execute(
     explain: Explain,
     profile: &BackendProfile,
     config: &AxiomConfig<'_>,
 ) -> Result<QueryResult, AppError> {
-    if explain.semantics.status == "unsupported" || !explain.execution.eligible {
-        return Err(ContractError::new(
-            "unsupported_execution",
-            "$.semantics.status",
-            format!(
-                "Axiom execution requires eligible semantics with every degradation explicitly permitted; status={:?} eligible={}",
-                explain.semantics.status, explain.execution.eligible
-            ),
-        )
-        .into());
-    }
-    if profile.backend.kind != "axiom" {
-        return Err(ContractError::new(
-            "unsupported_backend",
-            "$.backend_profile.backend.kind",
-            format!("implemented=\"axiom\" requested={:?}", profile.backend.kind),
-        )
-        .into());
-    }
-
+    validate_execution(&explain, profile)?;
     let compiled_plan_digest = sha256(
         &serde_json::to_vec(&explain.normalized_plan)
             .map_err(|error| AppError::other(format!("serialize normalized plan: {error}")))?,
     );
-    let compilation = compile(&explain.normalized_plan, profile, true)?;
-    let aggregate_query = compilation
+    let aggregate_query = compile(&explain.normalized_plan, profile, true)?
         .queries
         .into_iter()
         .find(|query| query.id == "aggregate")
@@ -305,69 +120,9 @@ pub fn execute(
         })?;
     let client = AxiomClient::new(config)?;
     let started = Instant::now();
-    let aggregate_response_rows = decoded_response_limit(explain.normalized_plan.limit, "groups")?;
-    let aggregate =
-        client.query::<AggregateRow>(&aggregate_query, "aggregate", aggregate_response_rows)?;
-    let mut aggregate_rows = normalize_aggregate_order(aggregate.rows)?;
-    let groups_truncated = trim_rows(&mut aggregate_rows, explain.normalized_plan.limit, "groups")?;
-    let mut receipts = vec![aggregate.receipt];
-    let mut warnings = aggregate.warnings;
-    let mut examples_truncated = false;
-    let mut rows = Vec::with_capacity(aggregate_rows.len());
-
-    for (group_index, aggregate) in aggregate_rows.into_iter().enumerate() {
-        let baseline = if aggregate.baseline_error_count == 0 {
-            ExampleOutcome::default()
-        } else {
-            execute_examples(
-                &client,
-                &explain.normalized_plan,
-                profile,
-                "baseline",
-                aggregate.http_route.as_deref(),
-                group_index,
-            )?
-        };
-        let candidate = if aggregate.candidate_error_count == 0 {
-            ExampleOutcome::default()
-        } else {
-            execute_examples(
-                &client,
-                &explain.normalized_plan,
-                profile,
-                "candidate",
-                aggregate.http_route.as_deref(),
-                group_index,
-            )?
-        };
-        examples_truncated |= baseline.truncated || candidate.truncated;
-        receipts.extend([baseline.receipt, candidate.receipt].into_iter().flatten());
-        warnings.extend(baseline.warnings);
-        warnings.extend(candidate.warnings);
-        rows.push(ResultRow {
-            route: aggregate.http_route,
-            baseline: WindowResult {
-                request_count: aggregate.baseline_request_count,
-                error_count: aggregate.baseline_error_count,
-                error_rate: aggregate.baseline_error_rate,
-                duration_p95_ns: aggregate.baseline_duration_p95_ns,
-            },
-            candidate: WindowResult {
-                request_count: aggregate.candidate_request_count,
-                error_count: aggregate.candidate_error_count,
-                error_rate: aggregate.candidate_error_rate,
-                duration_p95_ns: aggregate.candidate_duration_p95_ns,
-            },
-            failed_trace_examples: FailedTraceExamples {
-                baseline: baseline.trace_ids,
-                candidate: candidate.trace_ids,
-            },
-        });
-    }
-
-    let scanned = scanned(&receipts)?;
+    let mut output = run_queries(&explain.normalized_plan, profile, &aggregate_query, &client)?;
     if !explain.policy.compiled_query_disclosure {
-        for receipt in &mut receipts {
+        for receipt in &mut output.receipts {
             REDACTED.clone_into(&mut receipt.query);
         }
     }
@@ -378,18 +133,18 @@ pub fn execute(
         semantics: explain.semantics,
         policy: explain.policy,
         schema: explain.expected_result_schema,
-        rows,
+        rows: output.rows,
         execution: ResultExecution {
             backend,
             compiled_plan_digest,
-            queries: receipts,
+            queries: output.receipts,
             partial: "false",
-            truncated: groups_truncated || examples_truncated,
+            truncated: output.truncated,
             sampling: "backend_not_reported",
             approximation: vec![
                 "duration_p95: Axiom percentileif is estimated rather than exact_high and rounded to the nearest integer nanosecond".to_owned(),
             ],
-            warnings,
+            warnings: output.warnings,
             limits: vec![
                 AppliedLimit {
                     resource: "groups",
@@ -401,8 +156,88 @@ pub fn execute(
                 },
             ],
             elapsed_ns: started.elapsed().as_nanos(),
-            scanned,
+            scanned: output.scanned,
         },
+    })
+}
+
+fn validate_execution(explain: &Explain, profile: &BackendProfile) -> Result<(), ContractError> {
+    if explain.semantics.status == "unsupported" || !explain.execution.eligible {
+        return Err(ContractError::new(
+            "unsupported_execution",
+            "$.semantics.status",
+            format!(
+                "Axiom execution requires eligible semantics with every degradation explicitly permitted; status={:?} eligible={}",
+                explain.semantics.status, explain.execution.eligible
+            ),
+        ));
+    }
+    if profile.backend.kind != "axiom" {
+        return Err(ContractError::new(
+            "unsupported_backend",
+            "$.backend_profile.backend.kind",
+            format!("implemented=\"axiom\" requested={:?}", profile.backend.kind),
+        ));
+    }
+    Ok(())
+}
+
+fn run_queries(
+    plan: &Plan,
+    profile: &BackendProfile,
+    aggregate_query: &AxiomCompiledQuery,
+    client: &AxiomClient<'_>,
+) -> Result<BackendOutput, AppError> {
+    let aggregate_response_rows = decoded_response_limit(plan.limit, "groups")?;
+    let aggregate =
+        client.query::<AggregateRow>(aggregate_query, "aggregate", aggregate_response_rows)?;
+    let mut aggregate_rows = normalize_aggregate_order(aggregate.rows)?;
+    let groups_truncated = trim_rows(&mut aggregate_rows, plan.limit, "groups")?;
+    let mut receipts = vec![aggregate.receipt];
+    let mut warnings = aggregate.warnings;
+    let mut examples_truncated = false;
+    let mut rows = Vec::with_capacity(aggregate_rows.len());
+
+    for (group_index, aggregate) in aggregate_rows.into_iter().enumerate() {
+        let baseline = if aggregate.baseline_error_count == 0 {
+            ExampleOutcome::default()
+        } else {
+            execute_examples(
+                client,
+                plan,
+                profile,
+                "baseline",
+                aggregate.http_route.as_deref(),
+                group_index,
+            )?
+        };
+        let candidate = if aggregate.candidate_error_count == 0 {
+            ExampleOutcome::default()
+        } else {
+            execute_examples(
+                client,
+                plan,
+                profile,
+                "candidate",
+                aggregate.http_route.as_deref(),
+                group_index,
+            )?
+        };
+        examples_truncated |= baseline.truncated || candidate.truncated;
+        let row = result_row(aggregate, baseline.trace_ids, candidate.trace_ids);
+        receipts.extend([baseline.receipt, candidate.receipt].into_iter().flatten());
+        warnings.extend(baseline.warnings);
+        warnings.extend(candidate.warnings);
+        rows.push(row);
+    }
+
+    let scanned = scanned(&receipts)?;
+    Ok(BackendOutput {
+        rows,
+        receipts,
+        warnings,
+        truncated: groups_truncated || examples_truncated,
+        scanned,
     })
 }
 
@@ -412,6 +247,32 @@ struct ExampleOutcome {
     receipt: Option<ExecutedQuery>,
     warnings: Vec<String>,
     truncated: bool,
+}
+
+fn result_row(
+    aggregate: AggregateRow,
+    baseline_trace_ids: Vec<String>,
+    candidate_trace_ids: Vec<String>,
+) -> ResultRow {
+    ResultRow {
+        route: aggregate.http_route,
+        baseline: WindowResult {
+            request_count: aggregate.baseline_request_count,
+            error_count: aggregate.baseline_error_count,
+            error_rate: aggregate.baseline_error_rate,
+            duration_p95_ns: aggregate.baseline_duration_p95_ns,
+        },
+        candidate: WindowResult {
+            request_count: aggregate.candidate_request_count,
+            error_count: aggregate.candidate_error_count,
+            error_rate: aggregate.candidate_error_rate,
+            duration_p95_ns: aggregate.candidate_duration_p95_ns,
+        },
+        failed_trace_examples: FailedTraceExamples {
+            baseline: baseline_trace_ids,
+            candidate: candidate_trace_ids,
+        },
+    }
 }
 
 fn execute_examples(
@@ -895,210 +756,6 @@ fn scanned(receipts: &[ExecutedQuery]) -> Result<Scanned, AppError> {
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the fixed example query keeps its direct physical mappings and safe bindings visible"
-)]
-fn compile_example_query(
-    plan: &Plan,
-    profile: &BackendProfile,
-    window_id: &'static str,
-    route_binding: RouteBinding<'_>,
-) -> Result<AxiomCompiledQuery, ContractError> {
-    let window = window(plan, window_id)?;
-    let timestamp = mapping(profile, "span.timestamp")?;
-    let span_kind = mapping(profile, "span.kind")?;
-    let service_name = mapping(profile, "service.name")?;
-    let environment = mapping(profile, "deployment.environment.name")?;
-    let tenant = mapping(profile, "tenant.id")?;
-    let route = mapping(profile, "http.route")?;
-    let status = mapping(profile, "span.status")?;
-    let duration = mapping(profile, "span.duration")?;
-    let trace_id = mapping(profile, "trace.id")?;
-    let kind_value = predicate(plan, "span.kind")?;
-    let service_value = predicate(plan, "service.name")?;
-    let environment_value = predicate(plan, "deployment.environment.name")?;
-    let method_value = optional_predicate(plan, "http.request.method");
-    let method_mapping = method_value
-        .map(|_| mapping(profile, "http.request.method"))
-        .transpose()?;
-    let tenant_value = predicate(plan, "tenant.id")?;
-    let error_value = plan.examples.predicate.value.as_str();
-    let start_time = parse_datetime(&window.start)?;
-    let end_time = parse_datetime(&window.end)?;
-    let route_value = match route_binding {
-        RouteBinding::Operator | RouteBinding::Returned(None) => "",
-        RouteBinding::Returned(Some(route)) => route,
-    };
-    let route_missing = matches!(route_binding, RouteBinding::Returned(None));
-    let route_value_literal = apl_string(route_value)?;
-    let route_missing_literal = route_missing.to_string();
-    let example_probe = probe_limit(plan.examples.per_group, "examples per window and group")?;
-    let method_declaration = match method_value {
-        Some(value) => format!("  http_method:string = {},\n", apl_string(value)?),
-        None => String::new(),
-    };
-    let method_filter = method_mapping.map_or_else(String::new, |mapping| {
-        format!("\n  and ({mapping}) == http_method")
-    });
-    let apl = format!(
-        r"declare query_parameters (
-  span_kind:string = {kind_literal},
-  service_name:string = {service_literal},
-  environment_name:string = {environment_literal},
-{method_declaration}  tenant_id:string = {tenant_literal},
-  error_status:string = {error_literal},
-  route_value:string = {route_value_literal},
-  route_missing:bool = {route_missing_literal}
-);
-{source}
-| where ({timestamp}) >= {window_start} and ({timestamp}) < {window_end}
-  and ({span_kind}) == span_kind
-  and ({service_name}) == service_name
-  and ({environment}) == environment_name{method_filter}
-  and ({tenant}) == tenant_id
-  and ({status}) == error_status
-| extend http_route=({route})
-| where (route_missing == true and isnull(http_route))
-    or (route_missing == false and http_route == route_value)
-| project example_duration_ns=(({duration}) / 1ns), trace_id=({trace_id})
-| sort by example_duration_ns desc, trace_id asc
-| limit {example_probe}",
-        kind_literal = apl_string(kind_value)?,
-        service_literal = apl_string(service_value)?,
-        environment_literal = apl_string(environment_value)?,
-        tenant_literal = apl_string(tenant_value)?,
-        error_literal = apl_string(error_value)?,
-        source = profile.source,
-        window_start = axiom_datetime(&start_time),
-        window_end = axiom_datetime(&end_time),
-    );
-    let mut parameters = vec![
-        string_parameter("span_kind", kind_value, "semantic_catalog"),
-        string_parameter("service_name", service_value, "request"),
-        string_parameter("environment_name", environment_value, "request"),
-    ];
-    if let Some(value) = method_value {
-        parameters.push(string_parameter("http_method", value, "request"));
-    }
-    parameters.extend([
-        string_parameter("tenant_id", tenant_value, "policy"),
-        string_parameter("error_status", error_value, "semantic_catalog"),
-    ]);
-    parameters.extend([
-        AxiomParameter {
-            name: "route_value",
-            parameter_type: "string",
-            value: match route_binding {
-                RouteBinding::Operator => None,
-                RouteBinding::Returned(_) => Some(Value::String(route_value.to_owned())),
-            },
-            source: "operator_returned_group",
-        },
-        AxiomParameter {
-            name: "route_missing",
-            parameter_type: "bool",
-            value: match route_binding {
-                RouteBinding::Operator => None,
-                RouteBinding::Returned(_) => Some(Value::Bool(route_missing)),
-            },
-            source: "operator_returned_group",
-        },
-    ]);
-    Ok(AxiomCompiledQuery {
-        id: match window_id {
-            "baseline" => "baseline_failed_trace_examples",
-            "candidate" => "candidate_failed_trace_examples",
-            _ => {
-                return Err(ContractError::new(
-                    "invalid_plan",
-                    "$.normalized_plan.windows",
-                    format!("unsupported example window {window_id:?}"),
-                ));
-            }
-        },
-        apl,
-        start_time: start_time.to_rfc3339_opts(SecondsFormat::AutoSi, true),
-        end_time: end_time.to_rfc3339_opts(SecondsFormat::AutoSi, true),
-        parameters,
-        run: "once per returned group and window with a nonzero aggregate error count; bind the group route and discard the extra probe row",
-    })
-}
-
-fn window<'a>(plan: &'a Plan, id: &str) -> Result<&'a crate::model::PlanWindow, ContractError> {
-    plan.windows
-        .iter()
-        .find(|window| window.id == id)
-        .ok_or_else(|| {
-            ContractError::new(
-                "invalid_plan",
-                "$.normalized_plan.windows",
-                format!("required window {id:?} is missing"),
-            )
-        })
-}
-
-fn predicate<'a>(plan: &'a Plan, field: &str) -> Result<&'a str, ContractError> {
-    plan.predicates
-        .iter()
-        .find(|predicate| predicate.field == field && predicate.operation == "eq")
-        .map(|predicate| predicate.value.as_str())
-        .ok_or_else(|| {
-            ContractError::new(
-                "invalid_plan",
-                "$.normalized_plan.predicates",
-                format!("required equality predicate for {field:?} is missing"),
-            )
-        })
-}
-
-fn optional_predicate<'a>(plan: &'a Plan, field: &str) -> Option<&'a str> {
-    plan.predicates
-        .iter()
-        .find(|predicate| predicate.field == field && predicate.operation == "eq")
-        .map(|predicate| predicate.value.as_str())
-}
-
-fn mapping<'a>(profile: &'a BackendProfile, field: &str) -> Result<&'a str, ContractError> {
-    profile
-        .mappings
-        .iter()
-        .find(|mapping| mapping.semantic_field == field)
-        .map(|mapping| mapping.physical_expression.as_str())
-        .ok_or_else(|| {
-            ContractError::new(
-                "invalid_config",
-                "$.backend_profile.mappings",
-                format!("required physical mapping for {field:?} is missing"),
-            )
-        })
-}
-
-fn probe_limit(requested: RequestedLimit, resource: &str) -> Result<i64, ContractError> {
-    let requested = i64::try_from(requested.0).map_err(|_| {
-        ContractError::new(
-            "representational_limit",
-            "$.normalized_plan",
-            format!(
-                "resource={resource} APL long configured_limit={} requested={}",
-                i64::MAX,
-                requested.0
-            ),
-        )
-    })?;
-    requested.checked_add(1).ok_or_else(|| {
-        ContractError::new(
-            "representational_limit",
-            "$.normalized_plan",
-            format!(
-                "resource={resource} probe configured_limit={} requested={}",
-                i64::MAX,
-                i128::from(requested).saturating_add(1)
-            ),
-        )
-    })
-}
-
 fn decoded_response_limit(requested: RequestedLimit, resource: &str) -> Result<u64, ContractError> {
     requested.0.checked_add(1).ok_or_else(|| {
         ContractError::new(
@@ -1113,252 +770,6 @@ fn decoded_response_limit(requested: RequestedLimit, resource: &str) -> Result<u
     })
 }
 
-fn parse_datetime(value: &str) -> Result<DateTime<Utc>, ContractError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|timestamp| timestamp.with_timezone(&Utc))
-        .map_err(|error| {
-            ContractError::new(
-                "invalid_plan",
-                "$.normalized_plan.windows",
-                format!("RFC3339 timestamp required for Axiom compilation: {error}"),
-            )
-        })
-}
-
-fn axiom_datetime(value: &DateTime<Utc>) -> String {
-    format!(
-        "datetime({})",
-        value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
-    )
-}
-
-fn apl_string(value: &str) -> Result<String, ContractError> {
-    serde_json::to_string(value).map_err(|error| {
-        ContractError::new(
-            "invalid_plan",
-            "$.normalized_plan.predicates",
-            format!("encode APL string literal: {error}"),
-        )
-    })
-}
-
-fn string_parameter(name: &'static str, value: &str, source: &'static str) -> AxiomParameter {
-    AxiomParameter {
-        name,
-        parameter_type: "string",
-        value: Some(Value::String(value.to_owned())),
-        source,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use serde_json::json;
-
-    use super::{
-        AXIOM_RESPONSE_BODY_LIMIT_BYTES, AggregateRow, AxiomResponse, AxiomStatus, ExampleRow,
-        RouteBinding, axiom_body_read_error, compile_example_query, decode_tabular_rows,
-        validate_axiom_endpoint, validate_axiom_status,
-    };
-    use crate::error::AppError;
-    use crate::explain::build_explain;
-    use crate::load::{load_catalog, load_policy, load_profile, load_request};
-
-    #[test]
-    fn endpoint_rejects_credentials_paths_queries_and_remote_plaintext() {
-        assert!(validate_axiom_endpoint("https://token@example.test").is_err());
-        assert!(validate_axiom_endpoint("https://example.test/path").is_err());
-        assert!(validate_axiom_endpoint("https://example.test?format=tabular").is_err());
-        assert!(validate_axiom_endpoint("http://example.test").is_err());
-        assert!(validate_axiom_endpoint("http://127.0.0.1:8080").is_ok());
-        assert!(validate_axiom_endpoint("https://api.axiom.co").is_ok());
-    }
-
-    #[test]
-    fn completion_rejects_partial_and_unknown_messages() {
-        let partial = status(true, Vec::new());
-        assert!(validate_axiom_status(&partial, "query", "sha256:test").is_err());
-        let unknown = status(false, vec![json!({"code": "new_backend_warning"})]);
-        assert!(validate_axiom_status(&unknown, "query", "sha256:test").is_err());
-    }
-
-    #[test]
-    fn completion_preserves_observed_range_alignment_message() -> Result<(), crate::error::AppError>
-    {
-        let message = json!({
-            "priority": "warn",
-            "count": 1,
-            "code": "query_range_alignment",
-            "msg": "Query range has been adjusted, to align to buckets"
-        });
-        let warnings =
-            validate_axiom_status(&status(false, vec![message]), "aggregate", "sha256:test")?;
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("query_range_alignment"));
-        Ok(())
-    }
-
-    #[test]
-    fn bound_route_is_escaped_without_apl_injection() -> Result<(), crate::error::AppError> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let request = load_request(&root.join("examples/request.json"))?;
-        let catalog = load_catalog(&root.join("catalog/v0/catalog.json"))?;
-        let profile = load_profile(&root.join("profiles/v0/axiom.json"))?;
-        let policy = load_policy(&root.join("policies/development-tenant-a.json"))?;
-        let explain = build_explain(&request, &catalog, &profile, &policy)?;
-        let query = compile_example_query(
-            &explain.normalized_plan,
-            &profile.value,
-            "baseline",
-            RouteBinding::Returned(Some("/quote\"\n| limit 1")),
-        )?;
-
-        assert!(
-            query
-                .apl
-                .contains(r#"route_value:string = "/quote\"\n| limit 1""#)
-        );
-        assert!(!query.apl.contains("/quote\"\n| limit 1"));
-        Ok(())
-    }
-
-    #[test]
-    fn fractional_example_duration_is_rejected() -> Result<(), crate::error::AppError> {
-        let response = json!({
-            "format": "tabular",
-            "status": {
-                "elapsedTime": 1,
-                "rowsExamined": 1,
-                "rowsMatched": 1,
-                "isPartial": false,
-                "messages": []
-            },
-            "tables": [{
-                "fields": [
-                    {"name": "example_duration_ns"},
-                    {"name": "trace_id"}
-                ],
-                "columns": [[1.5], ["trace"]]
-            }]
-        });
-        let response: AxiomResponse = serde_json::from_value(response)
-            .map_err(|error| crate::error::AppError::other(error.to_string()))?;
-        assert!(
-            decode_tabular_rows::<ExampleRow>(&response.tables, "query", "sha256:test", 2).is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn fractional_aggregate_duration_is_rejected_after_compiler_normalization()
-    -> Result<(), crate::error::AppError> {
-        let response = json!({
-            "format": "tabular",
-            "status": {
-                "elapsedTime": 1,
-                "rowsExamined": 1,
-                "rowsMatched": 1,
-                "isPartial": false,
-                "messages": []
-            },
-            "tables": [{
-                "fields": [
-                    {"name": "http_route"},
-                    {"name": "baseline_request_count"},
-                    {"name": "baseline_error_count"},
-                    {"name": "baseline_error_rate"},
-                    {"name": "baseline_duration_p95_ns"},
-                    {"name": "candidate_request_count"},
-                    {"name": "candidate_error_count"},
-                    {"name": "candidate_error_rate"},
-                    {"name": "candidate_duration_p95_ns"}
-                ],
-                "columns": [
-                    [null], [1], [0], [0], [1_080_926.430_765_359_7],
-                    [0], [0], [null], [null]
-                ]
-            }]
-        });
-        let response: AxiomResponse = serde_json::from_value(response)
-            .map_err(|error| crate::error::AppError::other(error.to_string()))?;
-        assert!(
-            decode_tabular_rows::<AggregateRow>(&response.tables, "query", "sha256:test", 2)
-                .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn tabular_decoder_rejects_duplicate_fields_misaligned_columns_and_extra_rows()
-    -> Result<(), crate::error::AppError> {
-        let duplicate = json!([{
-            "fields": [{"name": "trace_id"}, {"name": "trace_id"}],
-            "columns": [["one"], ["two"]]
-        }]);
-        let tables: Vec<super::AxiomTable> = serde_json::from_value(duplicate)
-            .map_err(|error| crate::error::AppError::other(error.to_string()))?;
-        assert!(decode_tabular_rows::<ExampleRow>(&tables, "query", "sha256:test", 2).is_err());
-
-        let misaligned = json!([{
-            "fields": [{"name": "example_duration_ns"}, {"name": "trace_id"}],
-            "columns": [[1, 2], ["one"]]
-        }]);
-        let tables: Vec<super::AxiomTable> = serde_json::from_value(misaligned)
-            .map_err(|error| crate::error::AppError::other(error.to_string()))?;
-        assert!(decode_tabular_rows::<ExampleRow>(&tables, "query", "sha256:test", 2).is_err());
-
-        let extra = json!([{
-            "fields": [{"name": "example_duration_ns"}, {"name": "trace_id"}],
-            "columns": [[1, 2], ["one", "two"]]
-        }]);
-        let tables: Vec<super::AxiomTable> = serde_json::from_value(extra)
-            .map_err(|error| crate::error::AppError::other(error.to_string()))?;
-        let Err(error) = decode_tabular_rows::<ExampleRow>(&tables, "query", "sha256:test", 1)
-        else {
-            return Err(crate::error::AppError::other(
-                "row limit accepted the response",
-            ));
-        };
-        assert!(
-            error
-                .to_string()
-                .contains("resource=Axiom decoded response rows")
-        );
-        assert!(error.to_string().contains("configured_limit=1"));
-        assert!(error.to_string().contains("requested=2"));
-        Ok(())
-    }
-
-    #[test]
-    fn response_limit_error_names_resource_limit_and_request() -> Result<(), crate::error::AppError>
-    {
-        let requested = AXIOM_RESPONSE_BODY_LIMIT_BYTES.saturating_add(1);
-        let error = axiom_body_read_error(
-            ureq::Error::BodyExceedsLimit(requested),
-            "aggregate",
-            "sha256:test",
-            requested,
-        );
-        let AppError::Contract(error) = error else {
-            return Err(crate::error::AppError::other(
-                "response limit must be a contract error",
-            ));
-        };
-        assert!(error.message.contains("resource=Axiom response body"));
-        assert!(error.message.contains("configured_limit=1048576"));
-        assert!(error.message.contains("requested=at_least_1048577"));
-        Ok(())
-    }
-
-    fn status(is_partial: bool, messages: Vec<serde_json::Value>) -> AxiomStatus {
-        AxiomStatus {
-            elapsed_time: 1,
-            rows_examined: 1,
-            rows_matched: 1,
-            is_partial,
-            messages,
-        }
-    }
-}
+#[path = "axiom/tests.rs"]
+mod tests;

@@ -19,10 +19,6 @@ pub const REQUIRED_CAPABILITIES: [&str; 8] = [
     "policy_predicate_pushdown",
 ];
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "validation follows the versioned request contract in declaration order"
-)]
 pub fn validate(
     request: &Request,
     catalog: &Catalog,
@@ -30,6 +26,19 @@ pub fn validate(
     policy: &Policy,
 ) -> Result<(), ContractError> {
     validate_request_version(request, catalog)?;
+    validate_context(request, catalog, profile, policy)?;
+    validate_window("baseline", &request.compare.baseline)?;
+    validate_window("candidate", &request.compare.candidate)?;
+    validate_result_shape(request)?;
+    validate_references(request, catalog, profile, policy)
+}
+
+fn validate_context(
+    request: &Request,
+    catalog: &Catalog,
+    profile: &BackendProfile,
+    policy: &Policy,
+) -> Result<(), ContractError> {
     if profile.catalog_id != catalog.id {
         return Err(contract(
             "incompatible_config",
@@ -93,9 +102,10 @@ pub fn validate(
             "a non-empty HTTP request method is required by querybound-query/v1",
         ));
     }
-    validate_window("baseline", &request.compare.baseline)?;
-    validate_window("candidate", &request.compare.candidate)?;
+    Ok(())
+}
 
+fn validate_result_shape(request: &Request) -> Result<(), ContractError> {
     if request.group_by != ["http.route"] {
         return Err(contract(
             "unsupported_grouping",
@@ -176,7 +186,7 @@ pub fn validate(
             "explicit degradation permission is required",
         ));
     }
-    validate_references(request, catalog, profile, policy)
+    Ok(())
 }
 
 fn validate_request_version(request: &Request, catalog: &Catalog) -> Result<(), ContractError> {
