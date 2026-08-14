@@ -17,12 +17,17 @@ data.
 
 ## Security boundary
 
-Querybound keeps agent requests separate from trusted tenant policy, backend
-mappings, endpoints, and credentials. It rejects unknown request fields,
-non-read-only policy, unsupported execution, unsafe endpoint forms, redirects,
-partial Axiom results, and backend responses that exceed visible time, byte, or
-semantic row tripwires. Compiled mappings and queries are redacted from output
-when policy forbids disclosure.
+Querybound keeps agent requests separate from the trusted semantic catalog,
+tenant policy, backend profile, endpoints, and credentials. A prepared query
+retains the exact validated profile rather than accepting a second
+caller-supplied profile. Runtime endpoints and credentials enter only through
+the selected backend's execution configuration.
+
+Querybound rejects unknown request fields, non-read-only policy, unsupported or
+mismatched execution, unsafe endpoint forms, redirects, partial Axiom results,
+and backend responses that exceed visible time, byte, or semantic row
+tripwires. Compiled mappings and queries are redacted from output when policy
+forbids disclosure.
 
 Querybound does not authenticate callers, provision backend permissions,
 manage secrets, validate the truth of operator-authored mappings, or sandbox an

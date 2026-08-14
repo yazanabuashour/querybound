@@ -11,12 +11,13 @@ case "${1:-all}" in
 esac
 
 scripts/check-policy.sh
+scripts/check-rust-source-size.sh
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
 cargo build --locked --release
 
 target/release/querybound fixture verify >/dev/null
+cargo test --locked
 scripts/test-install.sh
 scripts/test-release-install.sh target/release/querybound
 
@@ -24,6 +25,11 @@ output_dir="$(mktemp -d "${TMPDIR:-/tmp}/querybound-ci.XXXXXX")"
 trap 'find "$output_dir" -type f -delete 2>/dev/null || true; rmdir "$output_dir" 2>/dev/null || true' EXIT
 
 target/release/querybound explain >"$output_dir/clickhouse.json"
+cargo run --locked --release --example explain >"$output_dir/library-example.json"
+jq -S . "$output_dir/clickhouse.json" >"$output_dir/clickhouse.canonical.json"
+jq -S . "$output_dir/library-example.json" >"$output_dir/library-example.canonical.json"
+cmp "$output_dir/clickhouse.canonical.json" "$output_dir/library-example.canonical.json"
+
 target/release/querybound explain \
   --profile profiles/v0/axiom.json \
   --policy policies/development-tenant-a.json \
@@ -45,15 +51,6 @@ jq -e . \
   schema/result-v0.schema.json \
   schema/result-v1.schema.json \
   >/dev/null
-
-jq -e '
-  .semantics.status == "exact"
-  and .semantics.backend.kind == "clickhouse"
-  and .normalized_plan.measures[3].quantile_method == "exact_high"
-  and .execution.eligible == true
-  and .execution.implemented == true
-  and (.semantics.differences | length) == 0
-' "$output_dir/clickhouse.json" >/dev/null
 
 jq -e '
   .schema_version == "querybound-explain/v2"

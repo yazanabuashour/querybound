@@ -1,60 +1,71 @@
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::error::{AppError, ContractError};
+use crate::error::{ContractError, QueryboundError};
 use crate::model::{BackendProfile, Catalog, Loaded, Policy, Request};
 use crate::validate::{validate_catalog, validate_policy, validate_profile};
 
-pub fn load_request(path: &Path) -> Result<Loaded<Request>, AppError> {
+#[cfg(test)]
+pub fn load_request(path: &Path) -> Result<Loaded<Request>, QueryboundError> {
     load_json(path, "request")
 }
 
-pub fn load_request_bytes(data: &[u8], source: &str) -> Result<Loaded<Request>, AppError> {
+pub fn load_request_bytes(data: &[u8], source: &str) -> Result<Loaded<Request>, QueryboundError> {
     load_json_bytes(data, "request", source)
 }
 
-pub fn load_catalog(path: &Path) -> Result<Loaded<Catalog>, AppError> {
+#[cfg(test)]
+pub fn load_catalog(path: &Path) -> Result<Loaded<Catalog>, QueryboundError> {
     let loaded = load_json(path, "catalog")?;
     validate_catalog(&loaded.value)?;
     Ok(loaded)
 }
 
-pub fn load_catalog_bytes(data: &[u8], source: &str) -> Result<Loaded<Catalog>, AppError> {
+pub fn load_catalog_bytes(data: &[u8], source: &str) -> Result<Loaded<Catalog>, QueryboundError> {
     let loaded = load_json_bytes(data, "catalog", source)?;
     validate_catalog(&loaded.value)?;
     Ok(loaded)
 }
 
-pub fn load_profile(path: &Path) -> Result<Loaded<BackendProfile>, AppError> {
+#[cfg(test)]
+pub fn load_profile(path: &Path) -> Result<Loaded<BackendProfile>, QueryboundError> {
     let loaded = load_json(path, "backend profile")?;
     validate_profile(&loaded.value)?;
     Ok(loaded)
 }
 
-pub fn load_profile_bytes(data: &[u8], source: &str) -> Result<Loaded<BackendProfile>, AppError> {
+pub fn load_profile_bytes(
+    data: &[u8],
+    source: &str,
+) -> Result<Loaded<BackendProfile>, QueryboundError> {
     let loaded = load_json_bytes(data, "backend profile", source)?;
     validate_profile(&loaded.value)?;
     Ok(loaded)
 }
 
-pub fn load_policy(path: &Path) -> Result<Loaded<Policy>, AppError> {
+#[cfg(test)]
+pub fn load_policy(path: &Path) -> Result<Loaded<Policy>, QueryboundError> {
     let loaded = load_json(path, "policy")?;
     validate_policy(&loaded.value)?;
     Ok(loaded)
 }
 
-pub fn load_policy_bytes(data: &[u8], source: &str) -> Result<Loaded<Policy>, AppError> {
+pub fn load_policy_bytes(data: &[u8], source: &str) -> Result<Loaded<Policy>, QueryboundError> {
     let loaded = load_json_bytes(data, "policy", source)?;
     validate_policy(&loaded.value)?;
     Ok(loaded)
 }
 
-fn load_json<T: DeserializeOwned>(path: &Path, kind: &str) -> Result<Loaded<T>, AppError> {
-    let data = fs::read(path)
-        .map_err(|error| AppError::other(format!("read {kind} {}: {error}", path.display())))?;
+#[cfg(test)]
+fn load_json<T: DeserializeOwned>(path: &Path, kind: &str) -> Result<Loaded<T>, QueryboundError> {
+    let data = fs::read(path).map_err(|error| {
+        QueryboundError::other(format!("read {kind} {}: {error}", path.display()))
+    })?;
     load_json_bytes(&data, kind, &path.display().to_string())
 }
 
@@ -62,12 +73,12 @@ fn load_json_bytes<T: DeserializeOwned>(
     data: &[u8],
     kind: &str,
     source: &str,
-) -> Result<Loaded<T>, AppError> {
+) -> Result<Loaded<T>, QueryboundError> {
     let value = serde_json::from_slice(data).map_err(|error| {
         ContractError::new("invalid_json", "$", format!("{kind} {source}: {error}"))
     })?;
     let digest = canonical_digest(data)
-        .map_err(|error| AppError::other(format!("digest {kind} {source}: {error}")))?;
+        .map_err(|error| QueryboundError::other(format!("digest {kind} {source}: {error}")))?;
     Ok(Loaded { value, digest })
 }
 

@@ -1,9 +1,6 @@
 # Documentation
 
-- [Architecture](architecture.md)
-- [Contract](contract.md)
-- [Backends](backends.md)
-- [Installation](install.md)
-- [Evidence and limits](evidence.md)
-- [Releases](releases.md)
-
+Start with the [project README](../README.md) for installation, command-line,
+library, contract, and architecture guidance. Backend behavior remains in
+[backends.md](backends.md), and synthetic receipts remain in
+[evidence.md](evidence.md).

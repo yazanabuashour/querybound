@@ -1,0 +1,28 @@
+{
+  "receipt_version": "querybound-rust-source-size/v1",
+  "revision": {
+    "commit": "47e6756bbc46171b55c53b62ff192a4522402beb",
+    "working_tree_measured": true,
+    "working_tree_note": "The measurement included modified and untracked, non-ignored Rust source files in the working tree."
+  },
+  "files": {
+    "method": "From the repository root, write the disjoint tracked and non-ignored untracked path streams from `git ls-files --cached -z` and `git ls-files --others --exclude-standard -z` under src, tests, examples, and benches; count physical line records in each existing Rust file with `awk 'END { print NR + 0 }'`.",
+    "p90_method": "Sort file line counts ascending and select the nearest-rank percentile at ceil(0.90 * file_count).",
+    "count": 41,
+    "p90_physical_lines": 246,
+    "maximum_physical_lines": 283,
+    "maximum_path": "src/fixture.rs"
+  },
+  "functions": {
+    "method": "Temporarily set `too-many-lines-threshold = 1`, run pinned Clippy with `cargo clippy --locked --all-targets --all-features --message-format=json -- -W clippy::too-many-lines`, restore the configured threshold, deduplicate diagnostics by source span across targets, and parse Clippy's reported function line counts. Every unreported function has at most one line, so the maximum is reliable.",
+    "gate": "The repository denies clippy::too_many_lines, and the source-size gate rejects the too_many_lines identifier anywhere in Rust source so attributes cannot lower or bypass the configured 100-line threshold.",
+    "maximum_clippy_lines": 97,
+    "maximum_path": "src/axiom/client.rs",
+    "maximum_line_start": 55
+  },
+  "decisions": {
+    "maximum_file_physical_lines": 300,
+    "maximum_function_clippy_lines": 100,
+    "rationale": "The synchronized baseline mandates both limits. Each remains beyond the measured working-tree maximum and acts as a tripwire rather than a healthy operating budget."
+  }
+}

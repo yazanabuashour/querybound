@@ -1,43 +1,55 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::indexing_slicing,
-        clippy::panic_in_result_fn,
-        reason = "unit tests return Result for setup while assertions and fixture indexing report failures"
-    )
-)]
-
-mod axiom;
-mod clickhouse;
-mod error;
-mod explain;
-mod fixture;
-mod load;
-mod model;
-mod validate;
-
-#[cfg(test)]
-mod tests;
-
+use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use querybound::{ExecutionConfig, JsonDocument, Planner, PreparedQuery};
 use serde::Serialize;
 
-use crate::error::AppError;
-use crate::explain::build_explain;
 use crate::fixture::verify_fixture;
-use crate::load::{
-    load_catalog, load_catalog_bytes, load_policy, load_policy_bytes, load_profile,
-    load_profile_bytes, load_request, load_request_bytes,
-};
+
+mod fixture;
 
 const DEFAULT_REQUEST: &[u8] = include_bytes!("../examples/request.json");
 const DEFAULT_CATALOG: &[u8] = include_bytes!("../catalog/v0/catalog.json");
 const DEFAULT_PROFILE: &[u8] = include_bytes!("../profiles/v0/clickhouse.json");
 const DEFAULT_POLICY: &[u8] = include_bytes!("../policies/development-tenant-a.json");
+
+#[derive(Debug)]
+struct CliError {
+    code: &'static str,
+    path: Option<String>,
+    message: String,
+}
+
+impl CliError {
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: "internal_error",
+            path: None,
+            message: message.into(),
+        }
+    }
+
+    fn contract(code: &'static str, path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            path: Some(path.into()),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<querybound::QueryboundError> for CliError {
+    fn from(error: querybound::QueryboundError) -> Self {
+        Self {
+            code: error.code(),
+            path: error.path().map(str::to_owned),
+            message: error.message().to_owned(),
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "querybound", version, about)]
@@ -48,7 +60,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    Explain(ExplainArgs),
+    Explain(DocumentArgs),
     /// Execute a supported direct backend plan; credentials come from backend-specific environment variables
     Execute(ExecuteArgs),
     Fixture {
@@ -58,7 +70,7 @@ enum Command {
 }
 
 #[derive(Debug, Args)]
-struct ExplainArgs {
+struct DocumentArgs {
     #[arg(long)]
     request: Option<PathBuf>,
     #[arg(long)]
@@ -71,14 +83,8 @@ struct ExplainArgs {
 
 #[derive(Debug, Args)]
 struct ExecuteArgs {
-    #[arg(long)]
-    request: Option<PathBuf>,
-    #[arg(long)]
-    catalog: Option<PathBuf>,
-    #[arg(long)]
-    profile: Option<PathBuf>,
-    #[arg(long)]
-    policy: Option<PathBuf>,
+    #[command(flatten)]
+    documents: DocumentArgs,
     #[arg(long, default_value = "http://127.0.0.1:8123")]
     clickhouse_url: String,
     #[arg(long, default_value = "default")]
@@ -102,6 +108,13 @@ struct FixtureArgs {
     manifest: PathBuf,
 }
 
+struct Documents {
+    request: JsonDocument,
+    catalog: JsonDocument,
+    profile: JsonDocument,
+    policy: JsonDocument,
+}
+
 fn main() -> ExitCode {
     match Cli::parse().run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -113,75 +126,15 @@ fn main() -> ExitCode {
 }
 
 impl Cli {
-    fn run(self) -> Result<(), AppError> {
+    fn run(self) -> Result<(), CliError> {
         match self.command {
             Command::Explain(args) => {
-                let request = load_request_arg(args.request.as_deref())?;
-                let catalog = load_catalog_arg(args.catalog.as_deref())?;
-                let profile = load_profile_arg(args.profile.as_deref())?;
-                let policy = load_policy_arg(args.policy.as_deref())?;
-                let explain = build_explain(&request, &catalog, &profile, &policy)?;
-                write_json(io::stdout().lock(), &explain)
+                let documents = load_documents(&args)?;
+                let planner = Planner::new(documents.catalog, documents.profile, documents.policy)?;
+                let prepared = planner.prepare(documents.request)?;
+                write_json(io::stdout().lock(), &prepared)
             }
-            Command::Execute(args) => {
-                let request = load_request_arg(args.request.as_deref())?;
-                let catalog = load_catalog_arg(args.catalog.as_deref())?;
-                let profile = load_profile_arg(args.profile.as_deref())?;
-                let policy = load_policy_arg(args.policy.as_deref())?;
-                let explain = build_explain(&request, &catalog, &profile, &policy)?;
-                if !explain.execution.eligible {
-                    return Err(crate::error::ContractError::new(
-                        "unsupported_execution",
-                        "$.semantics.status",
-                        format!(
-                            "execution is not semantically eligible; status={:?} reason={:?}",
-                            explain.semantics.status, explain.execution.reason
-                        ),
-                    )
-                    .into());
-                }
-                let result = match profile.value.backend.kind.as_str() {
-                    "clickhouse" => {
-                        let password = optional_environment("QUERYBOUND_CLICKHOUSE_PASSWORD")?;
-                        clickhouse::execute(
-                            explain,
-                            &profile.value,
-                            &clickhouse::ClickHouseConfig {
-                                endpoint: &args.clickhouse_url,
-                                user: &args.clickhouse_user,
-                                password: &password,
-                            },
-                        )?
-                    }
-                    "axiom" => {
-                        let org_id = args.axiom_org_id.as_deref().ok_or_else(|| {
-                            AppError::other("--axiom-org-id is required for Axiom execution")
-                        })?;
-                        let token = required_environment("QUERYBOUND_AXIOM_TOKEN")?;
-                        axiom::execute(
-                            explain,
-                            &profile.value,
-                            &axiom::AxiomConfig {
-                                endpoint: &args.axiom_url,
-                                org_id,
-                                token: &token,
-                            },
-                        )?
-                    }
-                    _ => {
-                        return Err(crate::error::ContractError::new(
-                            "unsupported_execution",
-                            "$.backend_profile.backend.kind",
-                            format!(
-                                "no direct executor for backend={:?}",
-                                profile.value.backend.kind
-                            ),
-                        )
-                        .into());
-                    }
-                };
-                write_json(io::stdout().lock(), &result)
-            }
+            Command::Execute(args) => execute(&args),
             Command::Fixture {
                 command: FixtureCommand::Verify(args),
             } => {
@@ -192,97 +145,126 @@ impl Cli {
     }
 }
 
-fn load_request_arg(
-    path: Option<&std::path::Path>,
-) -> Result<crate::model::Loaded<crate::model::Request>, AppError> {
+fn execute(args: &ExecuteArgs) -> Result<(), CliError> {
+    let documents = load_documents(&args.documents)?;
+    let planner = Planner::new(documents.catalog, documents.profile, documents.policy)?;
+    let prepared = planner.prepare(documents.request)?;
+    prepared.ensure_executable()?;
+    let result = match prepared.backend_kind() {
+        "clickhouse" => execute_clickhouse(prepared, args)?,
+        "axiom" => execute_axiom(prepared, args)?,
+        backend => {
+            return Err(CliError::internal(format!(
+                "executable planner returned unknown backend kind: {backend:?}"
+            )));
+        }
+    };
+    write_json(io::stdout().lock(), &result)
+}
+
+fn execute_clickhouse(
+    prepared: PreparedQuery<'_>,
+    args: &ExecuteArgs,
+) -> Result<querybound::ExecutionResult, CliError> {
+    let password = optional_environment("QUERYBOUND_CLICKHOUSE_PASSWORD")?;
+    Ok(prepared.execute(ExecutionConfig::ClickHouse {
+        endpoint: &args.clickhouse_url,
+        user: &args.clickhouse_user,
+        password: &password,
+    })?)
+}
+
+fn execute_axiom(
+    prepared: PreparedQuery<'_>,
+    args: &ExecuteArgs,
+) -> Result<querybound::ExecutionResult, CliError> {
+    let organization_id = args
+        .axiom_org_id
+        .as_deref()
+        .ok_or_else(|| CliError::internal("--axiom-org-id is required for Axiom execution"))?;
+    let token = required_environment("QUERYBOUND_AXIOM_TOKEN")?;
+    Ok(prepared.execute(ExecutionConfig::Axiom {
+        endpoint: &args.axiom_url,
+        organization_id,
+        token: &token,
+    })?)
+}
+
+fn load_documents(args: &DocumentArgs) -> Result<Documents, CliError> {
+    Ok(Documents {
+        request: load_document(args.request.as_deref(), DEFAULT_REQUEST, "request")?,
+        catalog: load_document(args.catalog.as_deref(), DEFAULT_CATALOG, "catalog")?,
+        profile: load_document(args.profile.as_deref(), DEFAULT_PROFILE, "backend profile")?,
+        policy: load_document(args.policy.as_deref(), DEFAULT_POLICY, "policy")?,
+    })
+}
+
+fn load_document(
+    path: Option<&Path>,
+    embedded: &[u8],
+    kind: &str,
+) -> Result<JsonDocument, CliError> {
     path.map_or_else(
-        || load_request_bytes(DEFAULT_REQUEST, "<embedded default>"),
-        load_request,
+        || Ok(JsonDocument::new(embedded, "<embedded default>")),
+        |path| {
+            fs::read(path)
+                .map(|data| JsonDocument::new(data, path.display().to_string()))
+                .map_err(|error| {
+                    CliError::internal(format!("read {kind} {}: {error}", path.display()))
+                })
+        },
     )
 }
 
-fn load_catalog_arg(
-    path: Option<&std::path::Path>,
-) -> Result<crate::model::Loaded<crate::model::Catalog>, AppError> {
-    path.map_or_else(
-        || load_catalog_bytes(DEFAULT_CATALOG, "<embedded default>"),
-        load_catalog,
-    )
-}
-
-fn load_profile_arg(
-    path: Option<&std::path::Path>,
-) -> Result<crate::model::Loaded<crate::model::BackendProfile>, AppError> {
-    path.map_or_else(
-        || load_profile_bytes(DEFAULT_PROFILE, "<embedded default>"),
-        load_profile,
-    )
-}
-
-fn load_policy_arg(
-    path: Option<&std::path::Path>,
-) -> Result<crate::model::Loaded<crate::model::Policy>, AppError> {
-    path.map_or_else(
-        || load_policy_bytes(DEFAULT_POLICY, "<embedded default>"),
-        load_policy,
-    )
-}
-
-fn optional_environment(name: &str) -> Result<String, AppError> {
+fn optional_environment(name: &str) -> Result<String, CliError> {
     match std::env::var(name) {
         Ok(value) => Ok(value),
         Err(std::env::VarError::NotPresent) => Ok(String::new()),
-        Err(std::env::VarError::NotUnicode(_)) => Err(AppError::other(format!(
+        Err(std::env::VarError::NotUnicode(_)) => Err(CliError::internal(format!(
             "{name} must contain valid Unicode"
         ))),
     }
 }
 
-fn required_environment(name: &str) -> Result<String, AppError> {
+fn required_environment(name: &str) -> Result<String, CliError> {
     let value = optional_environment(name)?;
     if value.is_empty() {
-        return Err(AppError::other(format!(
+        return Err(CliError::internal(format!(
             "{name} is required for Axiom execution"
         )));
     }
     Ok(value)
 }
 
-fn write_json(mut writer: impl Write, value: &impl Serialize) -> Result<(), AppError> {
+fn write_json(mut writer: impl Write, value: &impl Serialize) -> Result<(), CliError> {
     serde_json::to_writer_pretty(&mut writer, value)
-        .map_err(|error| AppError::other(format!("write JSON: {error}")))?;
-    writeln!(writer).map_err(|error| AppError::other(format!("write JSON newline: {error}")))
+        .map_err(|error| CliError::internal(format!("write JSON: {error}")))?;
+    writeln!(writer).map_err(|error| CliError::internal(format!("write JSON newline: {error}")))
 }
 
-fn write_error(error: &AppError) {
+fn write_error(error: &CliError) {
     #[derive(Serialize)]
-    struct ErrorEnvelope<'a, T> {
-        error: &'a T,
+    struct Envelope<'a> {
+        error: Body<'a>,
     }
 
-    let mut stderr = io::stderr().lock();
-    let result = match error {
-        AppError::Contract(contract) => {
-            serde_json::to_writer_pretty(&mut stderr, &ErrorEnvelope { error: contract })
-        }
-        AppError::Other(message) => {
-            #[derive(Serialize)]
-            struct InternalError<'a> {
-                code: &'static str,
-                message: &'a str,
-            }
-            serde_json::to_writer_pretty(
-                &mut stderr,
-                &ErrorEnvelope {
-                    error: &InternalError {
-                        code: "internal_error",
-                        message,
-                    },
-                },
-            )
-        }
+    #[derive(Serialize)]
+    struct Body<'a> {
+        code: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<&'a str>,
+        message: &'a str,
+    }
+
+    let envelope = Envelope {
+        error: Body {
+            code: error.code,
+            path: error.path.as_deref(),
+            message: &error.message,
+        },
     };
-    if result.is_ok() {
-        let _ = writeln!(stderr);
+    let mut stderr = io::stderr().lock();
+    if serde_json::to_writer_pretty(&mut stderr, &envelope).is_ok() {
+        drop(writeln!(stderr));
     }
 }
