@@ -1,6 +1,28 @@
 <!-- querybound-policy: 1 -->
 # Querybound Project Rules
 
+## Project And Code Map
+
+Querybound is a Rust command-line tool and library for one typed OpenTelemetry
+HTTP-span window comparison. It keeps agent intent separate from trusted
+catalog, backend profile, and tenant policy, then explains or directly executes
+a fail-closed ClickHouse or Axiom plan.
+
+- `src/main.rs` owns the CLI, embedded defaults, document loading, and runtime
+  credential handoff. `src/planner.rs` exposes the library boundary.
+- `src/load.rs`, `src/model/`, `src/validate/`, and `src/explain/` parse and
+  digest versioned documents, validate authority and semantics, normalize the
+  plan, and produce the explanation contract.
+- `src/clickhouse/` and `src/axiom/` contain direct compilers, guarded HTTP
+  clients, response decoders, result assembly, and backend tests.
+- `catalog/`, `profiles/`, `policies/`, `schema/`, and `examples/` hold the
+  versioned contract documents and embedded defaults.
+- `fixtures/v0/` is the frozen synthetic experiment. `src/fixture.rs` verifies
+  its identity; `scripts/ci.sh` and `scripts/clickhouse-integration.sh` run the
+  local contract and live synthetic-backend gates.
+- `README.md` is the primary user and architecture guide. `docs/backends.md`
+  defines backend execution and security behavior.
+
 ## Fixture Identity And Privacy
 
 - Treat `fixtures/v0/manifest.json` and `fixtures/v0/manifest.sha256` as the
@@ -52,7 +74,8 @@
   the affected expected population, aggregates, ordering, or exclusions.
 - Live ClickHouse or Axiom fidelity claims require the corresponding live
   integration. Frozen text baselines and mocks are not substitutes.
-- At a checkpoint, add `api-compat` review for CLI, JSON, config, schema, or
-  generated-output contracts; add `security` review for policy, tenant,
-  disclosure, filesystem, or backend-query boundaries. Otherwise use no
-  focused extras.
+- During a checkpoint review, request `api-compat` for CLI, JSON, config,
+  schema, or generated-output contracts and `security` for policy, tenant,
+  disclosure, filesystem, or backend-query boundaries. Otherwise request no
+  focused extras. If checkpoint tooling is unavailable, report the entire
+  checkpoint review as blocked, including any required focused review.
