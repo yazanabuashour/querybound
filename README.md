@@ -19,7 +19,8 @@ curl -fsSL https://github.com/yazanabuashour/querybound/releases/download/v0.1.0
 Checksummed binaries support glibc Linux and macOS on x86-64 and Arm64 and
 install to `~/.local/bin` by default.
 
-To build the current unreleased source with Rust 1.91.1 or newer, run these
+To build the current unreleased source with the Rust toolchain pinned in
+`rust-toolchain.toml`, run these
 commands from a current source checkout:
 
 ```sh

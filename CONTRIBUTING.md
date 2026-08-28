@@ -5,7 +5,8 @@ and policy boundary.
 
 ## Check a change
 
-Install Rust 1.91.1, Git, Docker, `jq`, and ShellCheck. Run:
+Install the Rust toolchain pinned in `rust-toolchain.toml`, Git, Docker, `jq`,
+and ShellCheck. Run:
 
 ```sh
 scripts/ci.sh

@@ -11,7 +11,7 @@ pub use self::execution::execute;
 
 const REDACTED: &str = "<redacted by policy>";
 // Owner-private controlled-backend receipts support these public tripwires.
-const AXIOM_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const AXIOM_REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 const AXIOM_RESPONSE_BODY_LIMIT_BYTES: u64 = 1_048_576;
 
 pub struct AxiomConfig<'a> {

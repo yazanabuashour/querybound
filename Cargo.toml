@@ -32,6 +32,7 @@ unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
+all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 allow_attributes = "deny"
@@ -77,7 +78,7 @@ suspicious_xor_used_as_pow = "deny"
 todo = "deny"
 too_many_lines = "deny"
 try_err = "deny"
-unchecked_duration_subtraction = "deny"
+unchecked_time_subtraction = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 unnecessary_safety_comment = "deny"

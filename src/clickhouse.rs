@@ -9,7 +9,7 @@ mod result;
 pub use self::execution::execute;
 
 // Synthetic development receipt: the two-query fixture completed in 64,290,468 ns.
-const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 // The controlled fixture response is measured by scripts/clickhouse-integration.sh.
 const CLICKHOUSE_RESPONSE_BODY_LIMIT_BYTES: u64 = 1_048_576;
 

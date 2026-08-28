@@ -4,6 +4,7 @@ set -Eeuo pipefail
 repo_root="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+scripts/check-rust-toolchain.sh
 case "${1:-all}" in
   all) shellcheck install.sh scripts/*.sh ;;
   macos) ;;
